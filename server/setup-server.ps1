@@ -620,6 +620,14 @@ if ($encerrados -gt 0) {
   Write-Host ('Servidor anterior encerrado para liberar a porta 8790 (' + $encerrados + ' item(ns)).') -ForegroundColor Green
 }
 
+# Baixar as imagens antes de subir tira a espera silenciosa: sem isso o
+# "docker compose up" fica minutos sem escrever nada baixando o Nextcloud
+# (cerca de 1 GB) e parece que a instalacao travou.
+Write-Host 'Baixando as imagens do servidor (so na primeira vez ou quando houver atualizacao)...'
+Push-Location $pasta
+Invoke-DockerComSaida compose pull | Out-Null
+Pop-Location
+
 Push-Location $pasta
 $subida = Invoke-DockerComSaida compose up -d --build
 Pop-Location
@@ -673,6 +681,15 @@ if (-not $subiu) {
     Write-Host 'no menu Iniciar.' -ForegroundColor Red
   }
   exit 1
+}
+
+# O que ficou rodando, em uma linha por servico: e o primeiro lugar onde se ve
+# um container que subiu e caiu (antes isso so aparecia se a instalacao falhasse).
+Push-Location $pasta
+$estadoServicos = Invoke-DockerComSaida compose ps
+Pop-Location
+if ($estadoServicos.saida) {
+  @($estadoServicos.saida -split "`r?`n" | Where-Object { $_.Trim() }) | ForEach-Object { Write-Host ('  ' + $_) -ForegroundColor DarkGray }
 }
 
 # ---------------------------------------------------------------------
@@ -822,16 +839,40 @@ function Ler-EstadoArmazenamento {
   return 'sem informacao'
 }
 
+# Estado do container do Nextcloud e a ultima mensagem dele, em uma linha.
+# Na primeira subida o gateway responde "nextcloud-unreachable" so porque o
+# Nextcloud ainda esta copiando o programa para a pasta de dados — no Windows,
+# com os arquivos na pasta escolhida, isso passa de 10 minutos. Ver a mensagem
+# do proprio container e o que distingue "esta instalando" de "travou".
+function Estado-Nextcloud {
+  Push-Location $pasta
+  try {
+    $consulta = Invoke-DockerComSaida compose ps --format '{{.State}}' nextcloud
+    $registro = Invoke-DockerComSaida compose logs --tail 1 nextcloud
+  } finally { Pop-Location }
+  # Sem resposta do Docker o estado e "desconhecido", nunca "parado": recriar um
+  # container que so esta copiando arquivos seria pior do que esperar.
+  $estado = (@($consulta.saida -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1) -join '').Trim()
+  if (-not $estado) { $estado = 'desconhecido' }
+  $mensagem = (@($registro.saida -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1) -join '').Trim()
+  $mensagem = ($mensagem -replace '\s+', ' ')
+  if ($mensagem.Length -gt 90) { $mensagem = $mensagem.Substring(0, 90) + '...' }
+  if (-not $mensagem) { return $estado }
+  return ($estado + ' | ' + $mensagem)
+}
+
 $armazenaOk = $false
 $ultimoTeste = $null
 $recriado = $false
+$recriouNextcloud = $false
 if ($localOk) {
   # Na primeira subida o Nextcloud instala o proprio banco e cria a conta, e em
   # um computador comum isso passa de 4 minutos. O teste se repete com paciencia
   # e mostra o motivo de cada tentativa — antes, qualquer falha aparecia como a
   # mesma frase generica e nao dizia o que corrigir.
   Write-Host 'Conferindo o armazenamento com um envio de teste real (na primeira vez o Nextcloud leva alguns minutos)...'
-  for ($i = 1; $i -le 240; $i++) {
+  Write-Host 'A cada 30s aparece o estado do Nextcloud: enquanto ele copia os arquivos, o gateway responde "unreachable" — isso e instalacao, nao falha.' -ForegroundColor DarkGray
+  for ($i = 1; $i -le 360; $i++) {
     $teste = Testar-Armazenamento
     if ($teste.ok) { $armazenaOk = $true; break }
     $ultimoTeste = $teste
@@ -853,6 +894,22 @@ if ($localOk) {
 
     if ($i -eq 1 -or $i % 6 -eq 0) {
       Write-Host ('  aguardando o armazenamento... (' + ($i * 5) + 's) ' + $teste.causa + ' | ' + (Ler-EstadoArmazenamento))
+      $estadoNextcloud = Estado-Nextcloud
+      Write-Host ('    Nextcloud: ' + $estadoNextcloud) -ForegroundColor DarkGray
+      # Container que nao esta rodando nao vai responder nunca: recria uma vez e
+      # mostra as mensagens dele, em vez de esperar meia hora por nada.
+      if (-not $recriouNextcloud -and $estadoNextcloud -match '^(exited|created|dead|paused)\b') {
+        $recriouNextcloud = $true
+        Write-Host '  O container do Nextcloud nao esta rodando: recriando e mostrando as mensagens...' -ForegroundColor Yellow
+        Push-Location $pasta
+        try {
+          Invoke-DockerSilencioso compose up -d --force-recreate nextcloud | Out-Null
+          $mensagensNc = Invoke-DockerComSaida compose logs --tail 25 nextcloud
+          if ($mensagensNc.saida) {
+            @($mensagensNc.saida -split "`r?`n" | Where-Object { $_.Trim() }) | ForEach-Object { Write-Host ('    ' + $_) -ForegroundColor DarkGray }
+          }
+        } finally { Pop-Location }
+      }
     }
     Start-Sleep -Seconds 5
   }
@@ -861,6 +918,8 @@ if ($localOk) {
   } else {
     Write-Host '[ERRO] O armazenamento nao gravou.' -ForegroundColor Red
     if ($ultimoTeste) { Explicar-Falha $ultimoTeste }
+    Write-Host '  Se o Nextcloud ainda estava copiando os arquivos, rode este atalho de novo:' -ForegroundColor Yellow
+    Write-Host '  ele continua de onde parou, sem apagar nada e sem trocar o segredo nem o .env.' -ForegroundColor Yellow
     Write-Host 'Estado dos servicos:' -ForegroundColor Red
     Push-Location $pasta
     docker compose ps -a

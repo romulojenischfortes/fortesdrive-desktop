@@ -102,3 +102,11 @@ test("o instalador publicado nao distribui mais o pacote antigo", () => {
   assert.doesNotMatch(source, /ngrok/i, "o tunel ngrok nao e mais distribuido");
   assert.match(source, /desktopInstaller/, "entrega o instalador unico do FortesDrive Desktop");
 });
+test("o assistente nao parece travado: mostra o estado do Nextcloud e continua", () => {
+  const assistant = read("server/setup-server.ps1");
+  assert.match(assistant, /compose pull/, "as imagens sao baixadas antes de subir, com mensagem propria");
+  assert.match(assistant, /function Estado-Nextcloud/, "o estado do Nextcloud aparece durante a espera");
+  assert.match(assistant, /compose ps --format '\{\{\.State\}\}' nextcloud/, "o container do Nextcloud e consultado");
+  assert.match(assistant, /exited\|created\|dead\|paused/, "um Nextcloud parado e recriado em vez de esperar");
+  assert.match(assistant, /i -le 360/, "a primeira instalacao tem tempo para copiar os arquivos");
+});
