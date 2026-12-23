@@ -536,9 +536,29 @@ class ServerTunnel {
     return run("docker", ["compose", ...args], this.state.serverRoot);
   }
 
+  /**
+   * O serviço do túnel lê a credencial de CLOUDFLARE_TUNNEL_TOKEN no .env; o
+   * token fica em cloudflared-token.txt. Sem essa linha (ou com uma antiga) o
+   * contêiner sobe sem credencial, encerra na hora e o endereço público passa a
+   * responder 1033 — o túnel existe, mas sem nenhum conector ligado a ele.
+   * Alinhar o .env antes de subir é o que mantém o túnel conectado.
+   */
+  async syncTunnelToken() {
+    if (!this.token || !this.state.serverRoot) return false;
+    const file = path.join(this.state.serverRoot, ".env");
+    const current = await fs.readFile(file, "utf8").catch(() => "");
+    const linhas = current
+      .split(/\r?\n/)
+      .filter(linha => linha.trim() !== "" && !/^\s*CLOUDFLARE_TUNNEL_TOKEN\s*=/.test(linha));
+    const proximo = ["CLOUDFLARE_TUNNEL_TOKEN=" + this.token, ...linhas].join("\r\n") + "\r\n";
+    if (proximo !== current) await fs.writeFile(file, proximo, "utf8").catch(() => {});
+    return true;
+  }
+
   /** Sobe o serviço do túnel no Docker e espera o endereço público responder. */
   async startContainer(plan, epoch = this.connectionEpoch || 0) {
     this.update({ status: "starting", error: "", url: "" });
+    await this.syncTunnelToken();
     const args = ["--profile", "tunnel", "up", "-d", "--no-deps", "cloudflared"];
     args.splice(args.length - 1, 0, '--force-recreate');
     const started = await this.compose(args);
@@ -581,7 +601,9 @@ class ServerTunnel {
       return this.fail("A pasta raiz do servidor não foi encontrada neste computador. Escolha a pasta onde o servidor foi instalado.");
     }
     this.update({ status: "starting", error: "Iniciando o servidor local..." });
-    // Sem token o perfil "tunnel" fica de fora: o resto do servidor sobe normal.
+    // Com o perfil "tunnel" o contêiner do túnel sobe junto — e ele precisa do
+    // token no .env para se conectar. Sem token, o resto do servidor sobe normal.
+    if (this.token) await this.syncTunnelToken();
     await this.compose([...(this.token ? ["--profile", "tunnel"] : []), "up", "-d"]);
     for (let i = 0; i < 24; i++) {
       await sleep(5000);
