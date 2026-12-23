@@ -1087,6 +1087,32 @@ if ($tokenTunel -and $hostPublico) {
     Write-Host ('  Na pasta ' + $pasta + ', rode: docker compose --profile tunnel up -d ' + $servicoTunel) -ForegroundColor Yellow
     Write-Host ('  e veja as mensagens com: docker compose logs --tail 40 ' + $servicoTunel) -ForegroundColor Yellow
   }
+
+  # O comando aceitar o pedido nao quer dizer que o conector ficou ligado. Um
+  # container do tunel que sobe sem a credencial no .env encerra na hora e o
+  # endereco publico passa a responder 1033 — o tunel existe, mas sem conector
+  # nenhum. Por isso o container e conferido, recriado uma vez quando preciso, e
+  # as mensagens dele aparecem aqui em vez de virar um erro generico depois.
+  $tunelRodando = $false
+  if ($codigoTunel -eq 0) {
+    Push-Location $pasta
+    try {
+      $servicos = @(& docker compose ps --services --filter 'status=running' 2>$null)
+      $tunelRodando = ($servicos -contains $servicoTunel)
+      if (-not $tunelRodando) {
+        Write-Host 'O conector do tunel nao ficou rodando: recriando o servico...' -ForegroundColor Yellow
+        Invoke-DockerSilencioso compose --profile tunnel up -d --force-recreate --no-deps $servicoTunel | Out-Null
+        $servicos = @(& docker compose ps --services --filter 'status=running' 2>$null)
+        $tunelRodando = ($servicos -contains $servicoTunel)
+      }
+    } finally { Pop-Location }
+    if (-not $tunelRodando) {
+      Write-Host '[AVISO] O container do tunel nao esta rodando. Ultimas mensagens dele:' -ForegroundColor Yellow
+      Push-Location $pasta
+      try { & docker compose logs --tail 30 $servicoTunel 2>&1 | ForEach-Object { Write-Host ('  ' + $_) -ForegroundColor DarkGray } }
+      finally { Pop-Location }
+    }
+  }
   $ultimoPublico = $null
   $voltas = if ($codigoTunel -eq 0) { 24 } else { 0 }
   for ($i = 1; $i -le $voltas; $i++) {
@@ -1110,6 +1136,14 @@ if ($tokenTunel -and $hostPublico) {
       Write-Host ('  ' + $destinoTunel + ' — com "localhost" ali responde 502, porque dentro do container')
       Write-Host '  "localhost" e o proprio container do tunel. Para reaplicar o destino, use o botao'
       Write-Host '  "Corrigir tunel" na pagina Armazenamento do app.'
+      # O conector pode estar rodando e ainda assim nao aparecer na Cloudflare
+      # (token de outro tunel, por exemplo). As mensagens dele dizem qual e.
+      if ($tunelRodando) {
+        Write-Host '  Ultimas mensagens do conector:' -ForegroundColor Yellow
+        Push-Location $pasta
+        try { & docker compose logs --tail 20 $servicoTunel 2>&1 | ForEach-Object { Write-Host ('  ' + $_) -ForegroundColor DarkGray } }
+        finally { Pop-Location }
+      }
     } else {
       Write-Host '  No painel da Cloudflare, confira o Public Hostname do tunnel: ele precisa apontar para'
       Write-Host ('  ' + $destinoTunel + ', e o tunnel precisa aparecer como Healthy.')
@@ -1211,8 +1245,15 @@ if ($dockerOk) {
     Start-Sleep -Seconds 5
   }
 }
-if (-not $localOk) { Anotar 'Gateway sem resposta na porta 8790. Tunel nao iniciado por esta tarefa.'; exit 1 }
-Anotar 'Gateway confirmado na porta 8790.'
+if ($localOk) {
+  Anotar 'Gateway confirmado na porta 8790.'
+} else {
+  # O tunel NAO depende do gateway estar pronto para se conectar: ele liga na
+  # Cloudflare e passa a entregar o endereco publico assim que o gateway
+  # responder. Sair aqui deixava o endereco respondendo 1033 (tunel sem
+  # conector) depois de um reinicio em que o Docker demorou a subir.
+  Anotar 'Gateway ainda sem resposta na porta 8790: o tunel vai subir assim mesmo.'
+}
 
 # 3) Tunel para a internet: o servico "cloudflared" do Docker Compose, que fala
 #    com o gateway por http://gateway:8790 dentro da rede do proprio Compose.
@@ -1224,15 +1265,35 @@ $tokenTunel = if (Test-Path $arquivoToken) { (Get-Content -Raw -LiteralPath $arq
 if (-not $tokenTunel) {
   Anotar 'Token do tunnel Cloudflare nao configurado: tunel nao iniciado.'
 } elseif ($dockerOk) {
-  Push-Location $pasta
-  & docker compose --profile tunnel up -d --no-deps cloudflared 2>&1 | Out-Null
-  $tunelOk = ($LASTEXITCODE -eq 0)
-  Pop-Location
-  if ($tunelOk) {
-    Anotar ('Tunel garantido no Docker: https://' + $hostPublico + ' -> http://gateway:8790')
-  } else {
-    Anotar 'Falha ao subir o tunel: veja docker compose logs cloudflared.'
+  # O container do tunel le a credencial de CLOUDFLARE_TUNNEL_TOKEN no .env.
+  # Sem essa linha ele sobe sem token, encerra na hora e o endereco publico
+  # passa a responder 1033 (tunel existe, sem conector). O .env e alinhado com
+  # o token guardado antes de subir, e depois o container e conferido de fato.
+  $arquivoEnv = Join-Path $pasta '.env'
+  $textoEnv = if (Test-Path $arquivoEnv) { [IO.File]::ReadAllText($arquivoEnv, [Text.Encoding]::UTF8) } else { '' }
+  $linhasEnv = @($textoEnv -split "\r?\n" | Where-Object { $_.Trim() -ne '' -and $_ -notmatch '^\s*CLOUDFLARE_TUNNEL_TOKEN\s*=' })
+  $novoEnv = (@('CLOUDFLARE_TUNNEL_TOKEN=' + $tokenTunel) + $linhasEnv) -join "`r`n"
+  if (($novoEnv + "`r`n") -ne $textoEnv) {
+    [IO.File]::WriteAllText($arquivoEnv, $novoEnv + "`r`n", (New-Object Text.UTF8Encoding($false)))
+    Anotar 'Token do tunel gravado no .env.'
   }
+  Push-Location $pasta
+  try {
+    & docker compose --profile tunnel up -d --no-deps cloudflared 2>&1 | Out-Null
+    $tunelOk = ($LASTEXITCODE -eq 0)
+    $servicos = @(& docker compose ps --services --filter 'status=running' 2>$null)
+    if ($tunelOk -and ($servicos -notcontains 'cloudflared')) {
+      Anotar 'O conector do tunel nao ficou rodando: recriando.'
+      & docker compose --profile tunnel up -d --force-recreate --no-deps cloudflared 2>&1 | Out-Null
+      $servicos = @(& docker compose ps --services --filter 'status=running' 2>$null)
+    }
+    if ($servicos -contains 'cloudflared') {
+      Anotar ('Tunel garantido no Docker: https://' + $hostPublico + ' -> http://gateway:8790')
+    } else {
+      Anotar 'O conector do tunel nao esta rodando. Ultimas mensagens dele:'
+      & docker compose logs --tail 30 cloudflared 2>&1 | ForEach-Object { Anotar ('  ' + $_) }
+    }
+  } finally { Pop-Location }
 } else {
   Anotar 'O Docker nao ficou pronto a tempo; tunel nao iniciado.'
 }
