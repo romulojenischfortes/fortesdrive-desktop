@@ -82,9 +82,15 @@ services:
       NEXTCLOUD_URL: http://nextcloud
       NEXTCLOUD_ROOT: FortesDrive
     volumes:
-      # A pasta escolhida no assistente. É aqui que ficam os arquivos: a cópia
-      # de segurança é copiar esta pasta.
+      # A pasta escolhida no assistente. É aqui que ficam os arquivos: é dela
+      # que saem as cópias de segurança automáticas.
       - ${FD_DATA_DIR:-./data}:/data
+      # Cópias de segurança incrementais. Aponte FD_BACKUP_DIR para outro
+      # disco (de preferência outro aparelho) para proteger contra a perda
+      # deste computador. Mantém as 7 mais recentes.
+      - ${FD_BACKUP_DIR:-./backup}:/var/lib/fd-gateway/backup
+      # Estado das cópias, lido pelo app em /v1/status.
+      - ./status:/var/lib/fd-gateway/status
     ports:
       # Publicado só no próprio computador: serve para conferir o gateway e para
       # o aplicativo desktop. Quem publica na internet é o serviço cloudflared.

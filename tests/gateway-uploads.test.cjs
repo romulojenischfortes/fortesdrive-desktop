@@ -18,7 +18,7 @@ const readOptional = async file => {
   try { return await fsp.readFile(path.join(root, file), 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
 };
 
-async function fixture(source, t) {
+async function fixture(source, t, baseDir = __dirname) {
   const folder = await fsp.mkdtemp(path.join(os.tmpdir(), 'fd-411-'));
   const uploads = new Map();
   const filer = http.createServer(async (req, res) => {
@@ -36,7 +36,10 @@ async function fixture(source, t) {
   await new Promise(resolve => filer.listen(0, '127.0.0.1', resolve));
   let gateway;
   const sandbox = {
-    require: name => name !== 'node:http' ? require(name) : {
+    // Os módulos vizinhos (./backup, ./nextcloud.js) pertencem ao gateway, não ao teste.
+    require: name => name !== 'node:http'
+      ? (name.startsWith('.') ? require(path.join(baseDir, name)) : require(name))
+      : {
       ...http,
       createServer: listener => {
         gateway = http.createServer(listener);
@@ -73,7 +76,7 @@ async function fixture(source, t) {
     const saved = source.includes('function uploadToFiler(') ? uploads.get(key) : await fsp.readFile(path.join(folder, key)).catch(error => { if (error.code !== 'ENOENT') throw error; });
     return { ...response, saved };
   }
-  return { send };
+  return { send, base: 'http://127.0.0.1:' + gateway.address().port };
 }
 
 const variants = [
@@ -85,7 +88,7 @@ for (const [name, file] of variants) test(name, async t => {
   const raw = await readOptional(file);
   if (raw == null) { t.skip('App-only source is not part of a standalone desktop checkout'); return; }
   const source = file.endsWith('.bat') ? raw.match(/\$arquivoGateway = @'\r?\n([\s\S]*?)\r?\n'@/)[1] : raw;
-  const { send } = await fixture(source, t);
+  const { send, base } = await fixture(source, t, path.join(root, path.dirname(file)));
   for (const chunked of [false, true]) {
     for (const bytes of [Buffer.from('upload pelo tunel'), Buffer.alloc(0)]) await t.test(`${chunked ? 'chunked' : 'content-length'}: ${bytes.length} bytes`, async () => {
       const result = await send(bytes, { chunked });
@@ -112,6 +115,16 @@ for (const [name, file] of variants) test(name, async t => {
   });
   await t.test('the upload slot is available after rejected content', async () => {
     assert.equal((await send(Buffer.from('proximo'), { chunked: true })).status, 200);
+  });
+  await t.test('/v1/status reports backup state and limits', async () => {
+    const expires = Math.floor(Date.now() / 1000) + 60;
+    const sig = crypto.createHmac('sha256', SECRET).update('status\n\n' + expires).digest('hex');
+    const body = await (await fetch(base + '/v1/status?expires=' + expires + '&sig=' + sig)).json();
+    assert.equal(body.ok, true);
+    assert.equal(body.limits.maxUploadBytes, 1024);
+    assert.equal(typeof body.backup.source, 'string');
+    assert.equal(typeof body.backup.keep, 'number');
+    assert.ok(Array.isArray(body.backup.snapshots));
   });
 });
 

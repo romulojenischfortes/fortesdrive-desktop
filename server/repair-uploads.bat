@@ -134,9 +134,10 @@ async function handleUpload(req, res, key, url) {
   const partIndex = Number(url?.searchParams.get('part') ?? -1);
   const finalize = url?.searchParams.get('finalize') === '1';
   const chunked = Number.isInteger(parts) && parts > 1;
-  // Em um gateway antigo (sem o módulo do Nextcloud) `nextcloud` não existe: o
-  // teste abaixo é seguro ali também — é esta a rotina que o reparo distribui.
-  const backend = typeof nextcloud !== 'undefined' && nextcloud ? nextcloud : null;
+  // O módulo do Nextcloud pode existir sem estar configurado (instalação nova):
+  // nesse caso o gateway grava na pasta local, como sempre. É esta a rotina que
+  // o reparo distribui.
+  const backend = useNextcloud && nextcloud ? nextcloud : null;
 
   const chunkDir = path.join(TMP_DIR, '.chunks');
   const chunkPathFor = (session, index) => path.join(session, String(index).padStart(5, '0') + '.part');

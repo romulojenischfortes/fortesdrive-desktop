@@ -112,7 +112,10 @@ test('/health informa se o armazenamento aceita gravação', async (t) => {
   const sandbox = {
     // Sem o módulo do Nextcloud ao lado, o gateway usa a pasta local — o caso em
     // que /health precisa dizer se ela aceita gravação.
-    require: (name) => (name !== 'node:http' ? require(name) : {
+    // Módulos vizinhos do gateway resolvem a partir da pasta dele.
+    require: (name) => (name !== 'node:http'
+      ? (name.startsWith('.') ? require(path.join(__dirname, '..', 'server/gateway', name)) : require(name))
+      : {
       ...http,
       createServer: (listener) => {
         gateway = http.createServer(listener);

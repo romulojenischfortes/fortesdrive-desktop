@@ -36,6 +36,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const backup = require('./backup');
 
 // Armazenamento no Nextcloud (WebDAV). Ausente, o gateway segue gravando na
 // pasta local — nenhuma instalação antiga deixa de funcionar por causa disso.
@@ -385,9 +386,10 @@ async function handleUpload(req, res, key, url) {
   const partIndex = Number(url?.searchParams.get('part') ?? -1);
   const finalize = url?.searchParams.get('finalize') === '1';
   const chunked = Number.isInteger(parts) && parts > 1;
-  // Em um gateway antigo (sem o módulo do Nextcloud) `nextcloud` não existe: o
-  // teste abaixo é seguro ali também — é esta a rotina que o reparo distribui.
-  const backend = typeof nextcloud !== 'undefined' && nextcloud ? nextcloud : null;
+  // O módulo do Nextcloud pode existir sem estar configurado (instalação nova):
+  // nesse caso o gateway grava na pasta local, como sempre. É esta a rotina que
+  // o reparo distribui.
+  const backend = useNextcloud && nextcloud ? nextcloud : null;
 
   const chunkDir = path.join(TMP_DIR, '.chunks');
   const chunkPathFor = (session, index) => path.join(session, String(index).padStart(5, '0') + '.part');
@@ -558,8 +560,13 @@ function streamFile(filePath, res, options) {
 }
 
 async function handleDownload(req, res, key) {
-  // No Nextcloud o próprio servidor entrega o fluxo (com Range).
-  if (useNextcloud) return nextcloud.streamToClient(key, req, res);
+  // No Nextcloud o próprio servidor entrega o fluxo (com Range). Um objeto que
+  // ainda não passou pela migração continua na pasta local: sem esta checagem,
+  // todo arquivo gravado antes do Nextcloud entrava no ar virava 404.
+  if (useNextcloud) {
+    const remote = await nextcloud.objectSize(key).catch(() => null);
+    if (remote !== null) return nextcloud.streamToClient(key, req, res);
+  }
 
   const finalPath = objectPath(key);
   // Cada byte sai assim que chega: sem esperar juntar pacotes, o download mantém
@@ -663,6 +670,7 @@ async function handleStatus(res) {
       },
       migration: migrationView(),
       disk,
+      backup: backup.view(),
       limits: {
         maxUploadBytes: MAX_UPLOAD_BYTES,
         maxConcurrentUploads: MAX_CONCURRENT_UPLOADS,
@@ -689,6 +697,7 @@ async function handleStatus(res) {
     filer: { reachable: probe.writable, backend: 'disk', reason: probe.reason },
     storage: { writable: probe.writable, reason: probe.reason, detail: probe.detail, backend: 'disk', dataDir: DATA_DIR },
     disk,
+    backup: backup.view(),
     limits: {
       maxUploadBytes: MAX_UPLOAD_BYTES,
       maxConcurrentUploads: MAX_CONCURRENT_UPLOADS,
@@ -912,6 +921,7 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log('[gateway] FortesDrive storage gateway ' + VERSION + ' na porta ' + PORT);
   console.log('[gateway] armazenamento: ' + (useNextcloud ? 'Nextcloud ' + (process.env.NEXTCLOUD_URL || '') : 'pasta local ' + DATA_DIR));
   if (useNextcloud) console.log('[gateway] arquivos antigos para migrar em ' + LEGACY_DIR);
+  backup.start().catch((error) => console.error('[backup] não iniciou: ' + error.message));
 });
 
 for (const signal of ['SIGTERM', 'SIGINT']) {

@@ -1,16 +1,24 @@
 FROM node:20-alpine
 
+# rsync faz a cópia de segurança incremental por hardlink: cada nova cópia só
+# ocupa espaço do que mudou desde a anterior.
+RUN apk add --no-cache rsync
+
 WORKDIR /app
 COPY server.js ./
 COPY nextcloud.js ./
+COPY backup.js ./
 
 ENV NODE_ENV=production \
     PORT=8790 \
-    DATA_DIR=/data
+    DATA_DIR=/data \
+    BACKUP_SOURCE=/data \
+    BACKUP_DIR=/var/lib/fd-gateway/backup \
+    BACKUP_STATUS_FILE=/var/lib/fd-gateway/status/backup.json
 
 # A pasta de dados é o volume montado pelo docker-compose; a área de preparo
 # (.tmp) é criada pelo próprio gateway, dentro dela.
-RUN mkdir -p /data/.tmp
+RUN mkdir -p /data/.tmp /var/lib/fd-gateway/backup /var/lib/fd-gateway/status
 
 EXPOSE 8790
 
