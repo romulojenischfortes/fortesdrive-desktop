@@ -9,6 +9,7 @@ const COMPONENTS = [
   { id: "exe", label: "Programa principal", file: null },
   { id: "gateway", label: "Gateway do servidor", file: "server/gateway/server.js" },
   { id: "nextcloud", label: "Integração com o Nextcloud", file: "server/gateway/nextcloud.js" },
+  { id: "backup", label: "Cópia de segurança do servidor", file: "server/gateway/backup.js" },
   { id: "dockerfile", label: "Imagem do gateway", file: "server/gateway/Dockerfile" },
   { id: "compose", label: "Composição do servidor", file: "server/docker-compose.yml" },
   { id: "setup", label: "Assistente do servidor", file: "server/setup-server.ps1" },

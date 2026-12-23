@@ -16,6 +16,7 @@ const SERVER_PAYLOAD = [
   "server/docker-compose.yml",
   "server/gateway/server.js",
   "server/gateway/nextcloud.js",
+  "server/gateway/backup.js",
   "server/gateway/Dockerfile",
   "server/repair-uploads.bat",
   "server/setup-server.ps1",
@@ -39,6 +40,23 @@ test("o cliente instala o aplicativo e as marcas do Explorador", () => {
 test("o pacote do servidor segue pronto para o instalador proprio do servidor", () => {
   for (const relative of SERVER_PAYLOAD) {
     assert.ok(fs.existsSync(path.join(root, relative)), `arquivo do servidor ausente: ${relative}`);
+  }
+});
+
+// A imagem do gateway e montada na pasta do servidor do usuario, e nao no
+// pacote: todo arquivo que o Dockerfile copia precisa tambem ser gravado pelo
+// assistente. Faltando um deles, o "docker compose build" para com
+// "<arquivo>: not found" e o servidor nao sobe.
+test("o assistente grava todos os arquivos que a imagem do gateway copia", () => {
+  const dockerfile = read("server/gateway/Dockerfile");
+  const copiados = [...dockerfile.matchAll(/^COPY\s+(\S+)\s/gm)]
+    .map((match) => match[1])
+    .filter((name) => !name.startsWith("--") && name !== "package.json");
+  assert.ok(copiados.length >= 3, "o Dockerfile precisa copiar os modulos do gateway");
+  const assistente = read("server/setup-server.ps1");
+  for (const arquivo of copiados) {
+    assert.ok(fs.existsSync(path.join(root, "server/gateway", arquivo)), `arquivo copiado pela imagem ausente no pacote: ${arquivo}`);
+    assert.match(assistente, new RegExp("gateway\\\\" + arquivo.replace(".", "\\.")), `o assistente nao grava ${arquivo} na pasta do servidor`);
   }
 });
 

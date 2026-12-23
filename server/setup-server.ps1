@@ -376,8 +376,11 @@ Passo ('2/6 Gravando os arquivos em ' + $pasta)
 $origemCompose = Join-Path $pacote 'docker-compose.yml'
 $origemGateway = Join-Path $pacote 'gateway\server.js'
 $origemNextcloud = Join-Path $pacote 'gateway\nextcloud.js'
+# A copia de seguranca do gateway roda no proprio conteiner: sem este arquivo a
+# imagem nem e montada ("backup.js: not found") e o servidor nao sobe.
+$origemBackup = Join-Path $pacote 'gateway\backup.js'
 $origemDockerfile = Join-Path $pacote 'gateway\Dockerfile'
-foreach ($arquivo in @($origemCompose, $origemGateway, $origemNextcloud, $origemDockerfile)) {
+foreach ($arquivo in @($origemCompose, $origemGateway, $origemNextcloud, $origemBackup, $origemDockerfile)) {
   if (-not (Test-Path $arquivo)) {
     Write-Host ('[ERRO] Pacote do servidor incompleto: faltou ' + $arquivo) -ForegroundColor Red
     exit 1
@@ -401,6 +404,7 @@ if ($legado) {
   Gravar $composeAtual ([System.IO.File]::ReadAllText($origemCompose, [System.Text.Encoding]::UTF8))
   Gravar (Join-Path $pasta 'gateway\server.js') ([System.IO.File]::ReadAllText($origemGateway, [System.Text.Encoding]::UTF8))
   Gravar (Join-Path $pasta 'gateway\nextcloud.js') ([System.IO.File]::ReadAllText($origemNextcloud, [System.Text.Encoding]::UTF8))
+  Gravar (Join-Path $pasta 'gateway\backup.js') ([System.IO.File]::ReadAllText($origemBackup, [System.Text.Encoding]::UTF8))
   Gravar (Join-Path $pasta 'gateway\Dockerfile') ([System.IO.File]::ReadAllText($origemDockerfile, [System.Text.Encoding]::UTF8))
 }
 Write-Host 'Arquivos gravados.' -ForegroundColor Green
